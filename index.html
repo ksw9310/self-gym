@@ -146,6 +146,8 @@ body {
 .center { display: flex; flex-direction: column; align-items: center; justify-content: center;
   min-height: 60vh; text-align: center; padding: 30px 20px; }
 .emoji-lg { font-size: 60px; margin-bottom: 16px; }
+.next-advice { margin-top:10px; padding:9px 10px; border-left:2px solid var(--primary); border-radius:4px 8px 8px 4px; background:var(--card2); font-size:12px; line-height:1.55; color:var(--text); }
+.next-advice strong { display:block; margin-bottom:2px; color:var(--primary); }
 </style>
 </head>
 <body>
@@ -640,6 +642,67 @@ function lastRecord(woId) {
   return null;
 }
 
+// ─── NEXT SESSION ────────────────────────────────────────────────
+function lastExerciseSets(exId) {
+  for (let i = ST.history.length - 1; i >= 0; i--) {
+    const sets = ST.history[i].exercises?.[exId];
+    if (Array.isArray(sets) && sets.some(s => s?.done === true && Number(s.r) > 0)) return sets;
+  }
+  return [];
+}
+
+function nextWorkoutAdvice(exId, phase, targetSets, history) {
+  const [min, max] = (PHASE[phase]?.reps || '').split('~').map(Number);
+  if (!(min > 0 && max >= min && targetSets > 0)) return '현재 루틴의 세트와 반복 목표를 먼저 확인해 주세요.';
+
+  const recent = [];
+  for (let i = history.length - 1; i >= 0 && recent.length < 2; i--) {
+    const record = history[i];
+    const sets = record?.exercises?.[exId];
+    if (!Array.isArray(sets) || !sets.some(s => s?.done === true)) continue;
+    recent.push({phase: Number(record.phase), sets});
+  }
+  if (!recent.length) return '아직 완료한 세트 기록이 없어요. 첫 운동을 기록하면 다음 목표를 알려드려요.';
+
+  const done = sets => sets.filter(s => s?.done === true &&
+    typeof s.r === 'number' && Number.isInteger(s.r) && s.r > 0);
+  const session = recent[0];
+  if (session.phase !== Number(phase)) {
+    return '지난 기록과 지금의 훈련 단계가 달라요. 이번 단계의 세트·반복 목표부터 맞춰보세요.';
+  }
+  const valid = done(session.sets);
+  if (!valid.length) return '지난 세트에 반복 횟수가 기록되지 않았어요. 이번에는 완료한 횟수도 입력해 주세요.';
+  if (valid.length < targetSets || valid.length !== session.sets.filter(s => s?.done === true).length) {
+    return `지난번에 반복 횟수가 남은 세트는 ${valid.length}개였어요. 이번에는 목표 ${targetSets}세트를 먼저 채워보세요.`;
+  }
+
+  const weights = valid.map(s => s.w);
+  const w = weights[0];
+  if (!weights.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v === w)) {
+    return `지난 세트의 무게가 서로 다르거나 비어 있어요. 이번에는 세트별 기록을 참고해서 ${min}~${max}회를 목표로 해보세요.`;
+  }
+  const same = w > 0 ? `${w}kg을 유지하고` : '무게를 더하지 말고';
+  const below = valid.filter(s => s.r < min).length;
+  if (below) return `지난번 ${valid.length}세트 중 ${below}세트가 ${min}회에 못 미쳤어요. 무게는 올리지 말고, 같은 강도에서 ${min}회를 목표로 해보세요. 부담되면 낮춰도 돼요.`;
+
+  if (valid.some(s => s.r < max)) {
+    return `지난번 모든 세트에서 최소 ${min}회를 채웠어요. ${same} ${max}회가 안 된 세트부터 반복을 조금씩 늘려보세요.`;
+  }
+  const previous = recent[1];
+  const pSets = previous ? done(previous.sets) : [];
+  const twice = previous?.phase === session.phase && pSets.length >= targetSets &&
+    pSets.length === previous.sets.filter(s => s?.done === true).length &&
+    pSets.every(s => s.w === w && s.r >= max);
+  if (twice && w > 0) {
+    return `두 번 연속 ${w}kg으로 모든 기록 세트에서 ${max}회 이상 했어요. 자세가 안정적이고 여유가 있었다면 기구의 가장 작은 증량 단위를 고려해 보세요.`;
+  }
+  return `지난번 모든 기록 세트에서 ${max}회 이상 했어요. ${same} 한 번 더 같은 목표를 채워보세요.`;
+}
+
+function adviceMarkup(exId, phase, sets, history = ST.history) {
+  return `<div class="next-advice"><strong>다음 운동 제안</strong><span>${nextWorkoutAdvice(exId, phase, sets, history)}</span></div>`;
+}
+
 function fmtSets(arr) {
   if (!arr?.length) return '';
   const done = arr.filter(s => s.done);
@@ -766,7 +829,6 @@ function renderToday() {
   }
 
   const wo = WO[woId];
-  const last = lastRecord(woId);
   const doneToday = ST.history.some(h => h.date === today() && h.workoutId === woId);
 
   let html = `
@@ -794,7 +856,7 @@ function renderToday() {
   exList.forEach((ex, i) => {
     const sets = (SETS[phase][woId] || [])[i] || 3;
     const rwLabel = recWeightLabel(ex.id, phase);
-    const prevSets = last?.exercises?.[ex.id];
+    const prevSets = lastExerciseSets(ex.id);
     const prevStr = fmtSets(prevSets);
     const isPool = WO[woId].ex[i].pool;
     html += `
@@ -806,8 +868,9 @@ function renderToday() {
           </div>
           <span style="font-size:12px;color:var(--muted)">${sets}세트 × ${pi.reps}회</span>
         </div>
-        ${rwLabel ? `<div style="font-size:12px;color:var(--primary);margin-top:4px">${rwLabel}</div>` : ''}
+        ${rwLabel && !prevStr ? `<div style="font-size:12px;color:var(--primary);margin-top:4px">${rwLabel}</div>` : ''}
         ${prevStr ? `<div class="prev">지난 기록: ${prevStr}</div>` : ''}
+        ${adviceMarkup(ex.id, phase, sets)}
       </div>`;
   });
 
@@ -996,6 +1059,8 @@ function showComplete(rec) {
   const wo = WO[rec.workoutId];
   const ds = doneSetsCount(rec);
   const vol = Math.round(totalVol(rec));
+  const next = Object.entries(rec.exercises).filter(([, sets]) => sets.some(s => s.done)).map(([id, sets]) =>
+    `<div style="margin-bottom:10px"><div style="font-size:13px;font-weight:700">${ALL_EX[id]?.name || '운동'}</div>${adviceMarkup(id, rec.phase, sets.length)}</div>`).join('');
 
   document.getElementById('today-body').innerHTML = `
     <div class="center" style="min-height:80vh">
@@ -1016,6 +1081,7 @@ function showComplete(rec) {
           <div class="stat-lbl">총 볼륨 (kg)</div>
         </div>
       </div>
+      ${next ? `<section style="width:100%;text-align:left;margin-top:14px" aria-label="운동별 다음 제안">${next}</section>` : ''}
       <div style="margin-top:20px;width:100%;max-width:280px">
         <button class="btn btn-primary" onclick="go('today')">홈으로 돌아가기</button>
       </div>
